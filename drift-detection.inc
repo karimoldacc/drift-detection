@@ -25,19 +25,21 @@
 #define MAX_DRIFT_ANGLE     (80.0)  // maximum drift angle to start a drift
 #define MIN_DRIFT_SPEED     (45.0)  // minimum speed to start a drift
 
-#define DRIFT_PROCESS_INTERVAL    (250)     // delay interval between each tick in ms
-#define DRIFT_TIMEOUT_INTERVAL    (6)       // how much ticks before a drift ends after the player stops drifting
+#define DRIFT_PROCESS_INTERVAL    (100)     // delay interval between each tick in ms
+#define DRIFT_TIMEOUT_INTERVAL    (10)       // how much ticks before a drift ends after the player stops drifting
 
 // drift ending reasons
 enum {
     DRIFT_END_REASON_TIMEOUT, 
     DRIFT_END_REASON_DAMAGED, 
-    DRIFT_END_REASON_OTHER 
+    DRIFT_END_REASON_OTHER,
+	DRIFT_END_REASON_CANCELED
 }
 // drift states
 enum {
     DRIFT_STATE_NONE,
-    DRIFT_STATE_DRIFTING
+    DRIFT_STATE_DRIFTING,
+	DRIFT_STATE_CANCELED
 }
 
 // option flags
@@ -53,7 +55,11 @@ enum e_DRIFT_PLAYER_STRUCT {
     Float:  startPosY,
     Float:  startPosZ,
 
+	Float: driftDistance,
+	driftTime,
+	driftVehicle,
     driftState,
+	
     startTimestamp,
     lastTimestamp,
     timeoutTicks,
@@ -68,7 +74,7 @@ enum e_DRIFT_PLAYER_STRUCT {
 #endif 
 
 #if defined OnPlayerDriftUpdate
-    forward	OnPlayerDriftUpdate(playerid, Float: drift_angle, Float: speed);
+    forward	OnPlayerDriftUpdate(playerid, Float: drift_angle, Float: speed, Float: distance, time);
 #endif
 
 #if defined OnPlayerDriftEnd
@@ -99,9 +105,24 @@ public OnPlayerUpdate(playerid)
 {
     if(g_DriftFlags & DRIFT_CHECK_ENABLED && g_DriftPlayers[playerid][playerFlags] & DRIFT_CHECK_ENABLED)
     {
-        if(GetTickCount() > g_DriftPlayers[playerid][lastTimestamp])
+        if(tickcount() > g_DriftPlayers[playerid][lastTimestamp])
         {
             new vehicleID = GetPlayerVehicleID(playerid);
+			if(g_DriftPlayers[playerid][driftState] == DRIFT_STATE_CANCELED)
+			{
+				g_DriftPlayers[playerid][driftState] = DRIFT_STATE_NONE;
+                g_DriftPlayers[playerid][timeoutTicks] = 0;
+								
+				#if defined OnPlayerDriftEnd
+					OnPlayerDriftEnd(playerid, DRIFT_END_REASON_CANCELED, g_DriftPlayers[playerid][driftDistance], g_DriftPlayers[playerid][driftTime]);
+				#endif
+				
+				#if defined Drift_OnPlayerUpdate
+					return Drift_OnPlayerUpdate(playerid);
+				#else
+					return true;
+				#endif
+			}
             if(vehicleID && GetPlayerState(playerid) == PLAYER_STATE_DRIVER && IsModelACar(GetVehicleModel(vehicleID)))
             {
                 new Float: vX, Float: vY, Float: vZ;
@@ -134,10 +155,13 @@ public OnPlayerUpdate(playerid)
                         if(g_MinDriftAngle <= driftAngle <= MAX_DRIFT_ANGLE && speed >= g_MinDriftSpeed)
                         {                        
                             g_DriftPlayers[playerid][driftState] = DRIFT_STATE_DRIFTING;
-                            g_DriftPlayers[playerid][startTimestamp] = GetTickCount();
+                            g_DriftPlayers[playerid][startTimestamp] = tickcount();
+							g_DriftPlayers[playerid][driftVehicle] = vehicleID;
+							g_DriftPlayers[playerid][driftTime] = 0;
+							g_DriftPlayers[playerid][driftDistance] = 0.0;
 
                             GetVehicleHealth(vehicleID, g_DriftPlayers[playerid][vHealth]);
-                            GetPlayerPos(playerid, g_DriftPlayers[playerid][startPosX], g_DriftPlayers[playerid][startPosY], g_DriftPlayers[playerid][startPosZ]);
+                            GetVehiclePos(vehicleID, g_DriftPlayers[playerid][startPosX], g_DriftPlayers[playerid][startPosY], g_DriftPlayers[playerid][startPosZ]);
                             
                             #if defined OnPlayerDriftStart
                                 OnPlayerDriftStart(playerid);
@@ -153,25 +177,29 @@ public OnPlayerUpdate(playerid)
 
                             if(vehicleHealth < g_DriftPlayers[playerid][vHealth])
                             {
-                                GetPlayerPos(playerid, vX, vY, vZ);
-
                                 g_DriftPlayers[playerid][driftState] = DRIFT_STATE_NONE;
                                 g_DriftPlayers[playerid][timeoutTicks] = 0;
 
                                 #if defined OnPlayerDriftEnd
-                                    new Float: distance;
-                                    distance = GetPlayerDistanceFromPoint(playerid, g_DriftPlayers[playerid][startPosX], g_DriftPlayers[playerid][startPosY], g_DriftPlayers[playerid][startPosZ]);
-
-                                    OnPlayerDriftEnd(playerid, DRIFT_END_REASON_DAMAGED, distance, GetTickCount() - g_DriftPlayers[playerid][startTimestamp]);
+                                    OnPlayerDriftEnd(playerid, DRIFT_END_REASON_DAMAGED, g_DriftPlayers[playerid][driftDistance], g_DriftPlayers[playerid][driftTime]);
                                 #endif
+								
+								#if defined Drift_OnPlayerUpdate
+									return Drift_OnPlayerUpdate(playerid);
+								#else
+									return true;
+								#endif
                             }
                         }
                         if(g_MinDriftAngle <= driftAngle <= MAX_DRIFT_ANGLE && speed >= g_MinDriftSpeed)
                         {
                             g_DriftPlayers[playerid][timeoutTicks] = 0;
+							g_DriftPlayers[playerid][driftTime] = ((tickcount() - g_DriftPlayers[playerid][startTimestamp])/1000);
                             
                             #if defined OnPlayerDriftUpdate
-                                OnPlayerDriftUpdate(playerid, driftAngle, speed);
+								g_DriftPlayers[playerid][driftDistance] += GetVehicleDistanceFromPoint(vehicleID, g_DriftPlayers[playerid][startPosX], g_DriftPlayers[playerid][startPosY], g_DriftPlayers[playerid][startPosZ]);
+								GetVehiclePos(vehicleID, g_DriftPlayers[playerid][startPosX], g_DriftPlayers[playerid][startPosY], g_DriftPlayers[playerid][startPosZ]);
+								OnPlayerDriftUpdate(playerid, driftAngle, speed, g_DriftPlayers[playerid][driftDistance], g_DriftPlayers[playerid][driftTime]);
                             #endif
                         }
                         else
@@ -180,23 +208,18 @@ public OnPlayerUpdate(playerid)
 
                             if(g_DriftPlayers[playerid][timeoutTicks] >= g_DriftTimeoutTicks)
                             {
-                                GetPlayerPos(playerid, vX, vY, vZ);
-                                
                                 g_DriftPlayers[playerid][driftState] = DRIFT_STATE_NONE;
                                 g_DriftPlayers[playerid][timeoutTicks] = 0;
 
                                 #if defined OnPlayerDriftEnd
-                                    new Float: distance;
-                                    distance = GetPlayerDistanceFromPoint(playerid, g_DriftPlayers[playerid][startPosX], g_DriftPlayers[playerid][startPosY], g_DriftPlayers[playerid][startPosZ]);
-
-                                    OnPlayerDriftEnd(playerid, DRIFT_END_REASON_TIMEOUT, distance, GetTickCount() - g_DriftPlayers[playerid][startTimestamp]);
+                                    OnPlayerDriftEnd(playerid, DRIFT_END_REASON_TIMEOUT, g_DriftPlayers[playerid][driftDistance], g_DriftPlayers[playerid][driftTime]);
                                 #endif
                             }
                         }
                     }
                 }
             }
-            g_DriftPlayers[playerid][lastTimestamp] = GetTickCount() + DRIFT_PROCESS_INTERVAL;
+            g_DriftPlayers[playerid][lastTimestamp] = tickcount() + DRIFT_PROCESS_INTERVAL;
         }
     }
     #if defined Drift_OnPlayerUpdate
@@ -209,17 +232,11 @@ public OnPlayerStateChange(playerid, newstate, oldstate)
 {
     if(g_DriftPlayers[playerid][driftState] == DRIFT_STATE_DRIFTING && oldstate == PLAYER_STATE_DRIVER)
     {
-        new Float: pX, Float: pY, Float: pZ;
-        GetPlayerPos(playerid, pX, pY, pZ);
-
         g_DriftPlayers[playerid][driftState] = DRIFT_STATE_NONE;
         g_DriftPlayers[playerid][timeoutTicks] = 0;
 
         #if defined OnPlayerDriftEnd
-            new Float: distance;
-            distance = GetPlayerDistanceFromPoint(playerid, g_DriftPlayers[playerid][startPosX], g_DriftPlayers[playerid][startPosY], g_DriftPlayers[playerid][startPosZ]);
-
-            OnPlayerDriftEnd(playerid, DRIFT_END_REASON_OTHER, distance, GetTickCount() - g_DriftPlayers[playerid][startTimestamp]);
+            OnPlayerDriftEnd(playerid, DRIFT_END_REASON_OTHER, g_DriftPlayers[playerid][driftDistance], g_DriftPlayers[playerid][driftTime]);
         #endif
     }
 
@@ -233,18 +250,12 @@ public OnPlayerStateChange(playerid, newstate, oldstate)
 public OnPlayerDisconnect(playerid, reason)
 {
     if(g_DriftPlayers[playerid][driftState] == DRIFT_STATE_DRIFTING)
-    {
-        new Float: pX, Float: pY, Float: pZ;
-        GetPlayerPos(playerid, pX, pY, pZ);
-                
+    { 
         g_DriftPlayers[playerid][driftState] = DRIFT_STATE_NONE;
-        g_DriftPlayers[playerid][timeoutTicks] = 0;   
+        g_DriftPlayers[playerid][timeoutTicks] = 0; 
 
         #if defined OnPlayerDriftEnd
-            new Float: distance;
-            distance = GetPlayerDistanceFromPoint(playerid, g_DriftPlayers[playerid][startPosX], g_DriftPlayers[playerid][startPosY], g_DriftPlayers[playerid][startPosZ]);
-
-            OnPlayerDriftEnd(playerid, DRIFT_END_REASON_OTHER, distance, GetTickCount() - g_DriftPlayers[playerid][startTimestamp]);
+            OnPlayerDriftEnd(playerid, DRIFT_END_REASON_OTHER, g_DriftPlayers[playerid][driftDistance], g_DriftPlayers[playerid][driftTime]);
         #endif
     }
     #if defined Drift_OnPlayerDisconnect
@@ -333,6 +344,15 @@ stock bool: Drift::IsDamageCheckEnabled(playerid = -1)
 stock bool: Drift::IsPlayerDrifting(playerid)
 {
     return !!g_DriftPlayers[playerid][driftState];
+}
+stock Drift::CancelPlayerDrift(playerid)
+{
+    if(g_DriftPlayers[playerid][driftState] == DRIFT_STATE_DRIFTING)
+    {  
+        g_DriftPlayers[playerid][driftState] = DRIFT_STATE_CANCELED;
+        g_DriftPlayers[playerid][timeoutTicks] = 0;   
+    }
+	return true;
 }
 
 #if defined _ALS_OnPlayerDisconnect
